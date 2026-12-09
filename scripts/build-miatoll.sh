@@ -8,7 +8,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # One artifact comes out of this tree: kernel-level colour calibration (KCal)
 # is always compiled in. Which colour block owner is active at runtime is a
 # flash-time choice (see scripts/package-anykernel.sh), not a build variant.
-OUT_DIR="${OUT_DIR:-$ROOT/out/miatoll}"
+# Keep experimental variants isolated: Kbuild outputs must never be shared.
+ROOT_VARIANT="${ROOT_VARIANT:-ksu}"
+case "$ROOT_VARIANT" in
+  ksu) DEFAULT_OUT="$ROOT/out/miatoll" ;;
+  none) DEFAULT_OUT="$ROOT/out/miatoll-no-root" ;;
+  *) echo "ERROR: ROOT_VARIANT must be ksu or none" >&2; exit 1 ;;
+esac
+OUT_DIR="${OUT_DIR:-$DEFAULT_OUT}"
 TOOLCHAIN_ROOT="${TOOLCHAIN_ROOT:-$ROOT/.work/toolchain}"
 BUILDTOOLS_ROOT="${BUILDTOOLS_ROOT:-$ROOT/.work/build-tools}"
 CLANG_DIR="$TOOLCHAIN_ROOT/llvm-22.1.8"
@@ -60,6 +67,10 @@ make -C "$ROOT" "${MAKE_ARGS[@]}" "$DEFCONFIG" 2>&1 | tee "$LOG_DIR/defconfig.lo
 # olddefconfig re-resolves the rest.
 "$ROOT/scripts/config" --file "$OUT_DIR/.config" --enable DRM_MSM_KCAL_CTRL \
   | tee -a "$LOG_DIR/defconfig.log"
+if [[ "$ROOT_VARIANT" == none ]]; then
+  "$ROOT/scripts/config" --file "$OUT_DIR/.config" --disable KSU \
+    --enable DEBUG_KERNEL --enable KALLSYMS --enable KALLSYMS_ALL
+fi
 make -C "$ROOT" "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$LOG_DIR/defconfig.log"
 
 required_configs=(
@@ -67,9 +78,6 @@ required_configs=(
   CONFIG_UCLAMP_TASK_GROUP=y
   CONFIG_UCLAMP_BUCKETS_COUNT=5
   CONFIG_SCHED_TUNE=y
-  CONFIG_KSU=y
-  CONFIG_KSU_TAMPER_SYSCALL_TABLE=y
-  CONFIG_KSU_LSM_SECURITY_HOOKS=y
   CONFIG_TCP_CONG_BBR=y
   CONFIG_TCP_CONG_BBR3=y
   CONFIG_DRM_MSM=y
@@ -87,6 +95,14 @@ required_configs=(
   CONFIG_DRM_MSM_KCAL_CTRL=y
   CONFIG_DYNAMIC_DEBUG=y
 )
+if [[ "$ROOT_VARIANT" == ksu ]]; then
+  required_configs+=(CONFIG_KSU=y CONFIG_KSU_TAMPER_SYSCALL_TABLE=y CONFIG_KSU_LSM_SECURITY_HOOKS=y)
+else
+  required_configs+=(CONFIG_KALLSYMS=y CONFIG_KALLSYMS_ALL=y)
+  grep -qx '# CONFIG_KSU is not set' "$OUT_DIR/.config" || {
+    echo "ERROR: rootless variant must disable CONFIG_KSU" >&2; exit 1;
+  }
+fi
 for cfg in "${required_configs[@]}"; do
   if ! grep -qxF "$cfg" "$OUT_DIR/.config"; then
     echo "ERROR: required config missing: $cfg" \
@@ -191,9 +207,12 @@ fi
   echo "RUNTIME_TESTED=no"
   echo "OUTPUT_TYPE=raw Image, DTB/DTBO, modules and config; NOT a flashable boot image"
   echo "KCAL=present"
+  echo "ROOT_VARIANT=$ROOT_VARIANT"
   echo "NOMOUNT_PROTOCOL=23"
   echo "WIREGUARD_VERSION=$WIREGUARD_VERSION"
-  echo "KSU_VERSION=$(sed -n 's/.*-DKSU_VERSION=\([0-9]*\).*/\1/p' "$ROOT/drivers/kernelsu/Makefile" | head -1)"
+  if [[ "$ROOT_VARIANT" == ksu ]]; then
+    echo "KSU_VERSION=$(sed -n 's/.*-DKSU_VERSION=\([0-9]*\).*/\1/p' "$ROOT/drivers/kernelsu/Makefile" | head -1)"
+  fi
   grep -E '^(CONFIG_DRM_MSM|CONFIG_UCLAMP_TASK|CONFIG_UCLAMP_TASK_GROUP|CONFIG_SCHED_TUNE|CONFIG_KSU|CONFIG_TCP_CONG_BBR|CONFIG_TCP_CONG_BBR3|CONFIG_DEFAULT_TCP_CONG|CONFIG_MEMCG|CONFIG_FAIR_GROUP_SCHED|CONFIG_VM_EVENT_COUNTERS|CONFIG_KEYS|CONFIG_NOMOUNT|CONFIG_DYNAMIC_DEBUG)=' "$OUT_DIR/.config"
 } > "$ARTIFACT_DIR/BUILD_INFO.txt"
 

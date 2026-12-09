@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - 'arena/**'
+      # This branch is reserved for the non-publishing AROMA experiment.
+      - '!arena/3542d224-doom-kernel'
       - '16'
   # No pull_request trigger on purpose: a PR must never start a 21-minute
   # build. Builds happen on a push that carries [skip ci] deliberately, or
@@ -28,6 +30,9 @@ env:
 
 jobs:
   build:
+    # Protect ci-latest even if this workflow is manually dispatched on the
+    # experimental branch. Normal branches retain their existing behavior.
+    if: github.ref != 'refs/heads/arena/3542d224-doom-kernel'
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
