@@ -22,6 +22,35 @@ jobs:
       BUILDTOOLS_ROOT: ${{ github.workspace }}/.work/build-tools
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch and verify experimental AROMA executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p .work/aroma-resources
+          # Third-party 32-bit ARM recovery binary, pinned by commit and SHA-256.
+          if ! gh api 'repos/psndna88/AGNi_pureMIUI/contents/anykernel3/META-INF/com/google/android/update-binary?ref=e39d12dfcf6378c7b8b5adbe4dfad19e58d90158' \
+              -H 'Accept: application/vnd.github.raw+json' > .work/aroma-binary; then
+            echo '::error title=AROMA download::GitHub API could not retrieve the pinned AROMA binary'
+            exit 1
+          fi
+          actual="$(sha256sum .work/aroma-binary | cut -d' ' -f1)"
+          expected=4cae76198f50374149168faa5ca7ce51840cfb86865a3d3b2ac74b337cd558d1
+          if [ "$actual" != "$expected" ]; then
+            echo "::error title=AROMA checksum::Expected $expected; got $actual (size $(wc -c < .work/aroma-binary))"
+            exit 1
+          fi
+      - name: Fetch experimental AROMA resources
+        run: |
+          set -euo pipefail
+          if ! curl -fsSL --retry 3 'https://codeload.github.com/amarullz/AROMA-Installer/tar.gz/de82ccc5c4f832ef2a495300f2c4a85c74a9a4d3' -o .work/aroma-source.tar.gz; then
+            echo '::error title=AROMA resources::Download failed'
+            exit 1
+          fi
+          if ! tar -xzf .work/aroma-source.tar.gz -C .work/aroma-resources --strip-components=1; then
+            echo '::error title=AROMA resources::Extraction failed'
+            exit 1
+          fi
       - name: Install host dependencies
         run: |
           sudo apt-get update
@@ -55,18 +84,6 @@ jobs:
         env:
           OUT_DIR: ${{ github.workspace }}/out/aroma-ksu
         run: scripts/package-anykernel.sh
-      - name: Fetch pinned experimental AROMA executable and UI resources
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p .work/aroma-resources
-          # Third-party 32-bit ARM recovery binary; pinned by commit AND SHA-256.
-          gh api 'repos/psndna88/AGNi_pureMIUI/contents/anykernel3/META-INF/com/google/android/update-binary?ref=e39d12dfcf6378c7b8b5adbe4dfad19e58d90158' \
-            -H 'Accept: application/vnd.github.raw+json' > .work/aroma-binary
-          echo '4cae76198f50374149168faa5ca7ce51840cfb86865a3d3b2ac74b337cd558d1  .work/aroma-binary' | sha256sum -c -
-          curl -fsSL --retry 3 'https://codeload.github.com/amarullz/AROMA-Installer/tar.gz/de82ccc5c4f832ef2a495300f2c4a85c74a9a4d3' -o .work/aroma-source.tar.gz
-          tar -xzf .work/aroma-source.tar.gz -C .work/aroma-resources --strip-components=1
       - name: Run installer tests
         run: python3 -m unittest discover -s tests -p 'test_aroma*.py' -v
       - name: Package experimental AROMA ZIP
