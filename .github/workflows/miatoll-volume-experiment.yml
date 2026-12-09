@@ -1,0 +1,85 @@
+name: DOOM Kernel — volume-key experiment
+
+on:
+  push:
+    branches:
+      - arena/3542d224-doom-kernel
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: doom-volume-experiment-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  experimental:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      TOOLCHAIN_ROOT: ${{ github.workspace }}/.work/toolchain
+      BUILDTOOLS_ROOT: ${{ github.workspace }}/.work/build-tools
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev libelf-dev cpio curl git xz-utils python3
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      - name: Cache pinned toolchain
+        id: cache-llvm
+        uses: actions/cache@v4
+        with:
+          path: |
+            .work/toolchain
+            .work/build-tools
+          key: llvm-22.1.8-buildtools-f61cfbcb-${{ runner.os }}
+      - name: Fetch and verify toolchain
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        run: scripts/fetch-llvm.sh
+      - name: Build KernelSU variant
+        env:
+          ROOT_VARIANT: ksu
+          OUT_DIR: ${{ github.workspace }}/out/volume-ksu
+        run: scripts/build-miatoll.sh
+      - name: Build no-built-in-root variant
+        env:
+          ROOT_VARIANT: none
+          OUT_DIR: ${{ github.workspace }}/out/volume-none
+        run: scripts/build-miatoll.sh
+      - name: Package AnyKernel base
+        env:
+          OUT_DIR: ${{ github.workspace }}/out/volume-ksu
+        run: scripts/package-anykernel.sh
+      - name: Run installer tests
+        run: python3 -m unittest discover -s tests -p 'test_volume*.py' -v
+      - name: Package experimental volume-key ZIP
+        run: |
+          set -euo pipefail
+          mapfile -t base < <(find out/volume-ksu/anykernel -maxdepth 1 -name '*.zip' -type f)
+          [ "${#base[@]}" -eq 1 ]
+          python3 scripts/package-volume-experiment.py \
+            --base "${base[0]}" --ksu out/volume-ksu/artifacts --none out/volume-none/artifacts \
+            --output out/volume-experimental/DOOM-VOLUME-EXPERIMENTAL.zip
+          sha256sum out/volume-experimental/DOOM-VOLUME-EXPERIMENTAL.zip > out/volume-experimental/SHA256SUMS
+      - name: Upload experimental artifact (not a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: DOOM-VOLUME-EXPERIMENTAL-NOT-DEVICE-TESTED
+          path: out/volume-experimental/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DOOM-VOLUME-build-logs
+          path: |
+            out/volume-ksu/logs/
+            out/volume-none/logs/
+          if-no-files-found: ignore
+          retention-days: 7

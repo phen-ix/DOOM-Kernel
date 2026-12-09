@@ -1,41 +1,52 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('package_aroma', ROOT / 'scripts/package-aroma.py')
+SPEC = importlib.util.spec_from_file_location('package_volume', ROOT / 'scripts/package-volume-experiment.py')
 package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package)
 
 
 class ChoiceTests(unittest.TestCase):
-    def test_values_and_missing_and_duplicates(self):
+    def test_key_choices_and_cancel_before_boot(self):
+        choice = (ROOT / 'installer/volume/choice.sh').read_text()
         with tempfile.TemporaryDirectory() as tmp:
-            prop = Path(tmp) / 'choice.prop'
-            for content, success in [('selected.0=1\n', True), ('selected.0=2\n', True),
-                                     ('selected.0=0\n', False), ('selected.0=1\nselected.0=2\n', False),
-                                     ('other=1\n', False)]:
-                prop.write_text(content)
-                result = subprocess.run(['sh', '-c', '. "$1"; doom_read_choice "$2"', 'sh',
-                                         str(ROOT / 'installer/aroma/choice.sh'), str(prop)], capture_output=True)
-                self.assertEqual(result.returncode == 0, success, content)
-            prop.unlink()
-            result = subprocess.run(['sh', '-c', '. "$1"; doom_read_choice "$2"', 'sh',
-                                     str(ROOT / 'installer/aroma/choice.sh'), str(prop)], capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
+            folder = Path(tmp)
+            (folder / 'variants/none').mkdir(parents=True)
+            (folder / 'variants/none/Image').write_text('none')
+            for root, kcal, expect, is_none in [
+                ('KEY_VOLUMEUP DOWN', 'KEY_VOLUMEDOWN DOWN', 0, False),
+                ('KEY_VOLUMEDOWN DOWN', 'KEY_VOLUMEUP DOWN', 0, True),
+                ('', 'KEY_VOLUMEUP DOWN', 1, False),
+                ('KEY_VOLUMEUP DOWN', '', 1, False),
+                ('KEY_VOLUMEUP UP', 'KEY_VOLUMEUP DOWN', 1, False),
+            ]:
+                (folder / 'Image').write_text('ksu')
+                (folder / 'counter').write_text('0')
+                driver = '''
+AKHOME=$1; root_event=$2; kcal_event=$3
+ui_print() { :; }
+abort() { exit 1; }
+getevent() {
+  n=$(cat "$AKHOME/counter"); echo $((n + 1)) > "$AKHOME/counter"
+  if [ "$n" = 0 ]; then printf '%s\\n' "$root_event"; else printf '%s\\n' "$kcal_event"; fi
+}
+timeout() { shift; "$@"; }
+''' + choice + '\nprintf "RESULT=%s\\n" "$kcal_boot_on"\n'
+                run = subprocess.run(['sh', '-c', driver, 'sh', str(folder), root, kcal], capture_output=True, text=True)
+                self.assertEqual(run.returncode, expect, (root, kcal, run.stderr))
+                self.assertEqual((folder / 'Image').read_text(), 'none' if is_none else 'ksu')
 
 
 class PackageTests(unittest.TestCase):
-    def test_package_checks_selection_before_boot_and_requires_matching_dtbs(self):
-        import hashlib
-        import sys
+    def test_no_duplicate_ksu_and_fail_on_dtb_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            binary = t / 'binary'; binary.write_bytes(b'\x7fELF-test')
-            package.AROMA_SHA256 = hashlib.sha256(binary.read_bytes()).hexdigest()
             dirs = []
             for variant in ('ksu', 'none'):
                 d = t / variant; d.mkdir(); dirs.append(d)
@@ -53,22 +64,19 @@ class PackageTests(unittest.TestCase):
                 z.writestr('Image', b'ksu')
                 z.writestr('anykernel.sh', script)
                 z.writestr(package.AK + 'update-binary', 'backend')
-            resources = t / 'resources'
-            for name in ('fonts', 'icons', 'ttf'):
-                (resources / name).mkdir(parents=True)
-                (resources / name / 'fixture').write_text('fixture')
             out = t / 'result.zip'
-            argv = ['package-aroma.py', '--base', str(base), '--ksu', str(dirs[0]), '--none', str(dirs[1]),
-                    '--aroma-binary', str(binary), '--aroma-resources', str(resources), '--output', str(out)]
+            argv = ['package-volume-experiment.py', '--base', str(base), '--ksu', str(dirs[0]), '--none', str(dirs[1]), '--output', str(out)]
             old = sys.argv
             try:
                 sys.argv = argv
                 package.main()
                 with zipfile.ZipFile(out) as z:
                     result = z.read('anykernel.sh').decode()
-                    self.assertLess(result.index('doom_read_choice'), result.index('dump_boot;'))
-                    self.assertIn('$AKHOME/variants/none/Image', result)
-                    self.assertEqual(z.read(package.AK + 'update-binary-installer'), b'backend')
+                    self.assertLess(result.index('doom_read_key'), result.index('dump_boot;'))
+                    self.assertEqual(z.read('Image'), b'ksu')
+                    self.assertEqual(z.read('variants/none/Image'), b'none')
+                    self.assertNotIn('variants/ksu/Image', z.namelist())
+                    self.assertNotIn(package.AK + 'update-binary-installer', z.namelist())
                     syntax = subprocess.run(['sh', '-n'], input=result, text=True, capture_output=True)
                     self.assertEqual(syntax.returncode, 0, syntax.stderr)
                 (dirs[1] / 'cust-atoll-ab.dtb').write_bytes(b'different')
